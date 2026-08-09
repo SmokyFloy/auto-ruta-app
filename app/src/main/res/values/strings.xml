@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Auto Ruta</string>
+    <string name="accessibility_service_description">Servicio de motor de macros para automatización física.</string>
+</resources>

@@ -1,0 +1,3 @@
+- [x] Implementar `executeReliableGesture` en `MacroExecutionService.kt` con validación de estado de ventana (`rootInActiveWindow`).
+- [x] Compilar el proyecto para verificar que no haya errores de sintaxis.
+- [x] Actualizar el walkthrough con los cambios.
