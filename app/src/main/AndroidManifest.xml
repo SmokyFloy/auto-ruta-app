@@ -39,6 +39,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".DidiContextReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.smokylabs.macro.DIDI_CONTEXT" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".MacroExecutionService"
             android:exported="false"

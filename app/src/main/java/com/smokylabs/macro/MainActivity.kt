@@ -21,7 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,10 +63,20 @@ fun MacroAppScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var isServiceActive by remember { mutableStateOf(checkAccessibilityServiceState(context)) }
+    var centerRefreshEnabled by remember {
+        mutableStateOf(AutoRutaPreferences.isCenterRefreshEnabled(context))
+    }
+    var centerRefreshSeconds by remember {
+        mutableIntStateOf(AutoRutaPreferences.centerRefreshSeconds(context))
+    }
+    var alarmVoiceChannel by remember {
+        mutableStateOf(AutoRutaPreferences.usesAlarmVoiceChannel(context))
+    }
     val commandLog = remember { mutableStateListOf<LogEntry>() }
     val coroutineScope = rememberCoroutineScope()
     
     val currentExecution by MacroBus.executionState.collectAsState()
+    val didiContext by MacroBus.didiContext.collectAsState()
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -87,7 +97,15 @@ fun MacroAppScreen() {
                     if (commandLog.size >= 20) {
                         commandLog.removeAt(commandLog.size - 1)
                     }
-                    val logText = "[Macro: ${state.macroName}] Ejecutando ${state.currentStep.type.name} en X:${state.currentStep.x}, Y:${state.currentStep.y}"
+                    val logText = if (
+                        state.currentStep.type == StepType.DYNAMIC_TAP &&
+                        state.currentStep.x == 0f && state.currentStep.y == 0f
+                    ) {
+                        "[Macro: ${state.macroName}] Localizando botón dinámico…"
+                    } else {
+                        "[Macro: ${state.macroName}] Ejecutando ${state.currentStep.type.name} " +
+                            "en X:${state.currentStep.x}, Y:${state.currentStep.y}"
+                    }
                     commandLog.add(0, LogEntry(logText))
                 }
             }
@@ -198,32 +216,87 @@ fun MacroAppScreen() {
                 }
             }
         } else {
-            Spacer(modifier = Modifier.height(60.dp)) // Placeholder
-        }
-
-        val DEFAULT_SMART_MACRO = MacroSequence(
-            macroName = "DEFAULT_SMART_MACRO",
-            steps = listOf(
-                MacroStep(type = StepType.DELAY, delayAfterMs = 600L),
-                MacroStep(type = StepType.TAP, x = 540f, y = 1400f, durationMs = 50L, delayAfterMs = 0L),
-                MacroStep(type = StepType.DELAY, delayAfterMs = 300L),
-                MacroStep(type = StepType.LONG_PRESS, x = 540f, y = 950f, durationMs = 800L, delayAfterMs = 0L),
-                MacroStep(type = StepType.DELAY, delayAfterMs = 200L)
-            )
-        )
-
-        Button(
-            onClick = {
-                coroutineScope.launch {
-                    MacroBus.sequences.emit(DEFAULT_SMART_MACRO)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Autoactualizar Centro de viajes", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (didiContext.centerConfirmed) "Centro de viajes confirmado"
+                                else "En espera de entrar a Centro de viajes",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (didiContext.centerConfirmed) Color(0xFF8FEA6A) else Color.Gray
+                            )
+                        }
+                        Switch(
+                            checked = centerRefreshEnabled,
+                            onCheckedChange = {
+                                centerRefreshEnabled = it
+                                AutoRutaPreferences.setCenterRefreshEnabled(context, it)
+                            }
+                        )
+                    }
+                    Text("Intervalo: $centerRefreshSeconds segundos")
+                    Slider(
+                        value = centerRefreshSeconds.toFloat(),
+                        onValueChange = { centerRefreshSeconds = it.toInt().coerceIn(8, 15) },
+                        onValueChangeFinished = {
+                            AutoRutaPreferences.setCenterRefreshSeconds(context, centerRefreshSeconds)
+                        },
+                        valueRange = 8f..15f,
+                        steps = 6
+                    )
+                    if (didiContext.directOfferVisible) {
+                        Text(
+                            "Actualización pausada: oferta normal visible",
+                            color = Color(0xFFFFC107),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (didiContext.evaluationBusy) {
+                        Text(
+                            "Actualización pausada: SuperRuta está evaluando",
+                            color = Color(0xFFFFC107),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        "Log diario: ${AutoRutaLogger.directory(context).absolutePath}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Escuchar AutoRuta con DiDi silenciado", fontWeight = FontWeight.Bold)
+                            Text(
+                                "Usa el volumen de alarma; DiDi permanece en multimedia.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray
+                            )
+                        }
+                        Switch(
+                            checked = alarmVoiceChannel,
+                            onCheckedChange = {
+                                alarmVoiceChannel = it
+                                AutoRutaPreferences.setUsesAlarmVoiceChannel(context, it)
+                            }
+                        )
+                    }
                 }
-            },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.secondary
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Ejecutar Macro Inteligente de Prueba")
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

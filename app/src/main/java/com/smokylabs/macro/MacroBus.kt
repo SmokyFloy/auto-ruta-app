@@ -12,4 +12,16 @@ object MacroBus {
     
     // State flow pasivo para reportar la salud de los permisos de accesibilidad
     val isAccessibilityHealthy = MutableStateFlow(true)
+
+    val didiContext = MutableStateFlow(DidiScreenContext())
 }
+
+data class DidiScreenContext(
+    val packageName: String? = null,
+    val screenContext: String = "UNKNOWN",
+    val centerConfirmed: Boolean = false,
+    val directOfferVisible: Boolean = false,
+    val evaluationBusy: Boolean = false,
+    val acceptButtonBounds: ScreenRect? = null,
+    val updatedAtMillis: Long = 0L
+)
