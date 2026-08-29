@@ -66,7 +66,21 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 "expiresAtMillis" to it.expiresAtMillis,
                 "deliveredLive" to deliveredLive
             ))
+            acknowledgeReceipt(context, it)
         } ?: Log.w(TAG, "COMMAND_REJECTED invalid payload")
+    }
+
+    private fun acknowledgeReceipt(context: Context, sequence: MacroSequence) {
+        val intent = Intent(ACTION_COMMAND_RECEIVED).apply {
+            setPackage(SUPER_RUTA_PACKAGE)
+            putExtra("commandId", sequence.commandId)
+            putExtra("offerId", sequence.offerId)
+            putExtra("action", sequence.action)
+        }
+        runCatching { context.sendBroadcast(intent, COMMAND_PERMISSION) }
+            .onFailure { error ->
+                Log.w(TAG, "COMMAND_RECEIPT_FAILED commandId=${sequence.commandId}", error)
+            }
     }
 
     private fun parseSequence(json: String): MacroSequence? = try {
@@ -222,6 +236,10 @@ class MacroCommandReceiver : BroadcastReceiver() {
         const val TAG = "MacroCommandReceiver"
         const val ACTION_EXECUTE = "com.smokylabs.macro.EXECUTE"
         const val ACTION_DIDI_CONTEXT = "com.smokylabs.macro.DIDI_CONTEXT"
+        const val ACTION_COMMAND_RECEIVED =
+            "com.smokylabs.superruta.AUTO_RUTA_COMMAND_RECEIVED"
+        const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
+        const val COMMAND_PERMISSION = "com.smokylabs.macro.PERMISSION_SECURE_COMMAND"
         val ACCEPT_ACTIONS = setOf(
             "SR_ACEPTAR",
             "PON_TU_PRECIO_P1",

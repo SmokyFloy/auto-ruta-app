@@ -14,4 +14,9 @@ class DynamicWireProtocolTest {
             )
         }
     }
+
+    @Test
+    fun `canonical protocol retains direct accept action`() {
+        assertEquals("SR_ACEPTAR", DynamicWireProtocol.canonicalAction("SR_ACEPTAR"))
+    }
 }
