@@ -152,29 +152,11 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 "PON_TU_PRECIO_P4" -> 3
                 else -> null
             }
-            val fixedSteps = when (canonicalAction) {
-                "SR_ACEPTAR", "PON_TU_PRECIO_P1" -> listOf(
-                    MacroStep(StepType.TAP, 511f, 1644f, 50L, 150L),
-                    MacroStep(StepType.TAP, 511f, 1644f, 50L, 150L),
-                    MacroStep(StepType.TAP, 511f, 1644f, 50L, 0L)
-                )
-                "PON_TU_PRECIO_P2" -> listOf(
-                    MacroStep(StepType.DELAY, delayAfterMs = 6200L),
-                    MacroStep(StepType.TAP, 204f, 2061f, 50L, 150L),
-                    MacroStep(StepType.LONG_PRESS, 200f, 2050f, 800L, 0L)
-                )
-                "PON_TU_PRECIO_P3" -> listOf(
-                    MacroStep(StepType.DELAY, delayAfterMs = 6400L),
-                    MacroStep(StepType.TAP, 500f, 2045f, 50L, 150L),
-                    MacroStep(StepType.LONG_PRESS, 502f, 2040f, 800L, 0L)
-                )
-                "PON_TU_PRECIO_P4" -> listOf(
-                    MacroStep(StepType.DELAY, delayAfterMs = 6600L),
-                    MacroStep(StepType.LONG_PRESS, 780f, 2041f, 800L, 150L),
-                    MacroStep(StepType.LONG_PRESS, 784f, 2039f, 800L, 0L)
-                )
-                else -> return null
-            }
+            // No usamos coordenadas ni esperas fijas: el servicio de accesibilidad
+            // vuelve a localizar el botón vivo justo antes del toque.
+            val fixedSteps = listOf(
+                MacroStep(StepType.DYNAMIC_TAP, delayAfterMs = 0L)
+            )
             return MacroSequence(
                 macroName = if (canonicalAction == "SR_ACEPTAR") "Aceptar_Oferta" else "Tarifa_${(resolvedIndex ?: 0) + 1}",
                 action = canonicalAction,
