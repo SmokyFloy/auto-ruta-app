@@ -59,7 +59,7 @@ class DynamicCommandPolicyTest {
     fun `continue dialog bounds stay inside the primary action area`() {
         assertTrue(
             DynamicCommandPolicy.hasPlausibleScreenBounds(
-                ScreenRect(43, 1485, 1036, 1626),
+                ScreenRect(43, 1813, 1036, 1942),
                 1080,
                 2340
             )
