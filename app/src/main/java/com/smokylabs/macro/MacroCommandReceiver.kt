@@ -150,11 +150,14 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 issuedAtMillis = issuedAtMillis,
                 expiresAtMillis = expiresAtMillis,
                 steps = listOf(
+                    // El diálogo de Flutter de DiDi ignora la pulsación larga;
+                    // un toque breve en el centro del botón primario sí activa
+                    // su acción. La seguridad viene de la firma OCR, TTL y caja.
                     MacroStep(
-                        type = StepType.LONG_PRESS,
+                        type = StepType.TAP,
                         x = centerX,
                         y = centerY,
-                        durationMs = CONTINUE_ACCEPTING_LONG_PRESS_MS,
+                        durationMs = CONTINUE_ACCEPTING_TAP_MS,
                         delayAfterMs = 0L
                     )
                 )
@@ -251,7 +254,7 @@ class MacroCommandReceiver : BroadcastReceiver() {
         const val COMMAND_PERMISSION = "com.smokylabs.macro.PERMISSION_SECURE_COMMAND"
         const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
         const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
-        const val CONTINUE_ACCEPTING_LONG_PRESS_MS = 700L
+        const val CONTINUE_ACCEPTING_TAP_MS = 90L
         val ACCEPT_ACTIONS = setOf(
             "SR_ACEPTAR",
             "PON_TU_PRECIO_P1",
