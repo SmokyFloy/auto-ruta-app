@@ -27,6 +27,7 @@ class MacroExecutionService : AccessibilityService() {
     private var pendingSpeech: String? = null
     private var lastCenterRefreshAt = 0L
     private var lastExecutedCommandId: String? = null
+    private var lastContinueAcceptingAttemptAt = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -95,6 +96,9 @@ class MacroExecutionService : AccessibilityService() {
             didiPackage = DIDI_PACKAGE
         )?.let { return it }
         if (sequence.action == ACTION_CONTINUE_ACCEPTING) {
+            if (now - lastContinueAcceptingAttemptAt < CONTINUE_ACCEPTING_MIN_INTERVAL_MS) {
+                return "continue_accepting_recently_attempted"
+            }
             if (sequence.screenContext != CONTINUE_ACCEPTING_SCREEN_CONTEXT) {
                 return "invalid_continue_accepting_context"
             }
@@ -109,6 +113,7 @@ class MacroExecutionService : AccessibilityService() {
             ) {
                 return "invalid_continue_accepting_bounds"
             }
+            lastContinueAcceptingAttemptAt = now
         }
         return null
     }
@@ -547,6 +552,7 @@ class MacroExecutionService : AccessibilityService() {
         const val DIDI_PACKAGE = "com.didiglobal.driver"
         const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
         const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
+        const val CONTINUE_ACCEPTING_MIN_INTERVAL_MS = 20_000L
         const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
         const val ACTION_EXECUTION_RESULT = "com.smokylabs.superruta.AUTO_RUTA_EXECUTION_RESULT"
         val PRICE_REGEX = Regex("""\$\s*\d{1,4}([.,]\d{1,2})?""")
