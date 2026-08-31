@@ -26,6 +26,9 @@ class MacroExecutionService : AccessibilityService() {
     private var ttsReady = false
     private var pendingSpeech: String? = null
     private var lastCenterRefreshAt = 0L
+    // El Centro permanece activo entre cambios internos de tarjeta. Sólo la
+    // pantalla BUSCANDO o una oferta directa fuera del Centro lo desactiva.
+    private var centerModeLatched = false
     private var lastExecutedCommandId: String? = null
 
     override fun onServiceConnected() {
@@ -386,6 +389,7 @@ class MacroExecutionService : AccessibilityService() {
             for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
         }
        val normalized = text.toString().lowercase(Locale.ROOT)
+       val centerTitleVisible = normalized.contains("centro de viajes")
        val centerEmpty = normalized.contains("buscando solicitudes de viaje")
        val hasCenterControls = normalized.contains("elige tu viaje") ||
            normalized.contains("elige un viaje") ||
@@ -393,14 +397,22 @@ class MacroExecutionService : AccessibilityService() {
            centerEmpty ||
            normalized.contains("no hay más solicitudes") ||
            normalized.contains("no hay mas solicitudes")
-       return ScreenInspection(
-           // La pantalla BUSCANDO normal también muestra un acceso llamado
-           // "Centro de viajes". Esa frase aislada no confirma que estemos dentro.
-           centerConfirmed = hasCenterControls,
-           directOfferVisible = normalized.contains("express nuevo") ||
+       val directOfferVisible = normalized.contains("express nuevo") ||
                normalized.contains("nuevo viaje") ||
                (normalized.contains("solicitud de viaje") && !centerEmpty) ||
                normalized.contains("tomar viaje")
+       val normalSearching = normalized.contains("buscando viajes") ||
+           normalized.contains("vuelve a conectarte") ||
+           normalized.contains("vuelvea conectarte")
+       centerModeLatched = when {
+           normalSearching -> false
+           directOfferVisible && !centerTitleVisible -> false
+           centerTitleVisible -> true
+           else -> centerModeLatched
+       }
+       return ScreenInspection(
+           centerConfirmed = centerModeLatched || hasCenterControls,
+           directOfferVisible = directOfferVisible && !centerModeLatched
         )
     }
 
