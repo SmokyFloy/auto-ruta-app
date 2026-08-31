@@ -133,6 +133,33 @@ class MacroCommandReceiver : BroadcastReceiver() {
         targetIndex: Int?
     ): MacroSequence? {
         val canonicalAction = DynamicWireProtocol.canonicalAction(action)
+        if (canonicalAction == ACTION_CONTINUE_ACCEPTING) {
+            if (screenContext != CONTINUE_ACCEPTING_SCREEN_CONTEXT || buttonBounds == null) {
+                Log.w(TAG, "CONTINUE_ACCEPTING_REJECTED invalid_context=$screenContext bounds=$buttonBounds")
+                return null
+            }
+            val centerX = (buttonBounds.left + buttonBounds.right) / 2f
+            val centerY = (buttonBounds.top + buttonBounds.bottom) / 2f
+            return MacroSequence(
+                macroName = "Reanudar_Busqueda_DiDi",
+                action = canonicalAction,
+                commandId = commandId,
+                screenContext = screenContext,
+                buttonBounds = buttonBounds,
+                coordinateSource = coordinateSource,
+                issuedAtMillis = issuedAtMillis,
+                expiresAtMillis = expiresAtMillis,
+                steps = listOf(
+                    MacroStep(
+                        type = StepType.LONG_PRESS,
+                        x = centerX,
+                        y = centerY,
+                        durationMs = CONTINUE_ACCEPTING_LONG_PRESS_MS,
+                        delayAfterMs = 0L
+                    )
+                )
+            )
+        }
         if (action in ACCEPT_ACTIONS || canonicalAction in ACCEPT_ACTIONS) {
             // Modo temporal seguro: en Centro de viajes mantenemos únicamente
             // el auto-deslizamiento. El conductor acepta manualmente guiado por
@@ -222,6 +249,9 @@ class MacroCommandReceiver : BroadcastReceiver() {
             "com.smokylabs.superruta.AUTO_RUTA_COMMAND_RECEIVED"
         const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
         const val COMMAND_PERMISSION = "com.smokylabs.macro.PERMISSION_SECURE_COMMAND"
+        const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
+        const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
+        const val CONTINUE_ACCEPTING_LONG_PRESS_MS = 700L
         val ACCEPT_ACTIONS = setOf(
             "SR_ACEPTAR",
             "PON_TU_PRECIO_P1",

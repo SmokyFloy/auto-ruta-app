@@ -55,6 +55,17 @@ class DynamicCommandPolicyTest {
         assertFalse(DynamicCommandPolicy.canRefreshCenter(false, false, true, false, false))
     }
 
+    @Test
+    fun `continue dialog bounds stay inside the primary action area`() {
+        assertTrue(
+            DynamicCommandPolicy.hasPlausibleScreenBounds(
+                ScreenRect(43, 1485, 1036, 1626),
+                1080,
+                2340
+            )
+        )
+    }
+
     private companion object {
         const val DIDI = "com.didiglobal.driver"
     }

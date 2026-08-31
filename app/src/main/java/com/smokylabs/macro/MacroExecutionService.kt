@@ -85,7 +85,7 @@ class MacroExecutionService : AccessibilityService() {
 
     private fun validateSequence(sequence: MacroSequence): String? {
         val now = System.currentTimeMillis()
-        return DynamicCommandPolicy.validationFailure(
+        DynamicCommandPolicy.validationFailure(
             nowMillis = now,
             issuedAtMillis = sequence.issuedAtMillis,
             expiresAtMillis = sequence.expiresAtMillis,
@@ -93,12 +93,30 @@ class MacroExecutionService : AccessibilityService() {
             lastExecutedCommandId = lastExecutedCommandId,
             foregroundPackage = rootInActiveWindow?.packageName?.toString(),
             didiPackage = DIDI_PACKAGE
-        )
+        )?.let { return it }
+        if (sequence.action == ACTION_CONTINUE_ACCEPTING) {
+            if (sequence.screenContext != CONTINUE_ACCEPTING_SCREEN_CONTEXT) {
+                return "invalid_continue_accepting_context"
+            }
+            val metrics = resources.displayMetrics
+            val bounds = sequence.buttonBounds
+                ?: return "missing_continue_accepting_bounds"
+            if (!DynamicCommandPolicy.hasPlausibleScreenBounds(
+                    bounds,
+                    metrics.widthPixels,
+                    metrics.heightPixels
+                )
+            ) {
+                return "invalid_continue_accepting_bounds"
+            }
+        }
+        return null
     }
 
     private suspend fun executeStep(step: MacroStep, sequence: MacroSequence): Boolean {
         val completed = when (step.type) {
-            StepType.TAP, StepType.LONG_PRESS -> dispatchSingleTap(step)
+            StepType.TAP -> dispatchSingleTap(step)
+            StepType.LONG_PRESS -> dispatchLongPress(step)
             StepType.DELAY -> true
             StepType.DYNAMIC_TAP -> executeDynamicTap(sequence)
             StepType.SWIPE -> executeSwipe(step)
@@ -306,6 +324,13 @@ class MacroExecutionService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0L, step.durationMs))
             .build()
         return dispatchGestureAndAwait(gesture)
+    }
+
+    private suspend fun dispatchLongPress(step: MacroStep): Boolean {
+        // Android interpreta una pulsación sostenida a partir de ~500 ms. Nunca
+        // reutilizamos la duración corta de TAP para que el gesto sea real.
+        val longPress = step.copy(durationMs = step.durationMs.coerceAtLeast(550L))
+        return dispatchSingleTap(longPress)
     }
 
     private suspend fun executeSwipe(step: MacroStep): Boolean {
@@ -520,6 +545,8 @@ class MacroExecutionService : AccessibilityService() {
     private companion object {
         const val TAG = "MacroExecService"
         const val DIDI_PACKAGE = "com.didiglobal.driver"
+        const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
+        const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
         const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
         const val ACTION_EXECUTION_RESULT = "com.smokylabs.superruta.AUTO_RUTA_EXECUTION_RESULT"
         val PRICE_REGEX = Regex("""\$\s*\d{1,4}([.,]\d{1,2})?""")
