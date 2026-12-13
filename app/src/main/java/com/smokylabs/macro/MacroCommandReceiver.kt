@@ -123,7 +123,7 @@ class MacroCommandReceiver : BroadcastReceiver() {
             putExtra("offerId", sequence.offerId)
             putExtra("action", sequence.action)
         }
-        runCatching { context.sendBroadcast(intent) }
+        runCatching { context.sendVerifiedResult(intent) }
             .onFailure { error ->
                 Log.w(TAG, "COMMAND_RECEIPT_FAILED commandId=${sequence.commandId}", error)
             }
@@ -143,7 +143,20 @@ class MacroCommandReceiver : BroadcastReceiver() {
                     it.get("bottom")?.asInt ?: -1
                 ).takeIf(ScreenRect::isValid)
             }
-            resolveAction(
+            if (action == "SR_PENCIL_V1") {
+                val visible = root.getAsJsonArray("visiblePrices").map { it.asDouble }
+                if (root.stringOrNull("screenContext") != "NORMAL_OFFER" ||
+                    !PencilRules.valid(visible,price)) null else MacroSequence(
+                    macroName = "Propuesta_Smart", action = action, offerPrice = price,
+                    visiblePrices = visible, screenContext = "NORMAL_OFFER",
+                    commandId = root.stringOrNull("commandId"), offerId = root.stringOrNull("offerId"),
+                    offerFingerprint = root.stringOrNull("offerFingerprint"),
+                    issuedAtMillis = root.longOrNull("issuedAtMillis"),
+                    expiresAtMillis = root.longOrNull("expiresAtMillis"),
+                    offerExpiresAtMillis = root.longOrNull("offerExpiresAtMillis"),
+                    steps = listOf(MacroStep(StepType.TAP, delayAfterMs=0L))
+                )
+            } else resolveAction(
                 action = action,
                 price = price,
                 commandId = root.stringOrNull("commandId"),

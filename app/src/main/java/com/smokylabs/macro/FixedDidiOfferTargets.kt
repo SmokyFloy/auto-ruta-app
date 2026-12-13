@@ -13,11 +13,15 @@ object FixedDidiOfferTargets {
 
     data class Target(val x: Float, val y: Float)
 
+    // Verify the icon and the four prices before tapping.
+    val customOfferPencil = Target(930f, 2040f)
+
     fun forAction(action: String?): Target? = when (action) {
-        "SR_ACEPTAR", "PON_TU_PRECIO_P1" -> Target(511f, 1644f)
-        "PON_TU_PRECIO_P2" -> Target(204f, 2061f)
-        "PON_TU_PRECIO_P3" -> Target(500f, 2045f)
-        "PON_TU_PRECIO_P4" -> Target(780f, 2041f)
+        "SR_ACEPTAR" -> Target(540f, 2019f)
+        "PON_TU_PRECIO_P1" -> Target(540f, 1870f)
+        "PON_TU_PRECIO_P2" -> Target(192f, 2040f)
+        "PON_TU_PRECIO_P3" -> Target(451f, 2040f)
+        "PON_TU_PRECIO_P4" -> Target(711f, 2040f)
         else -> null
     }
 }

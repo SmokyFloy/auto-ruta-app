@@ -54,7 +54,8 @@ data class MacroSequence(
     val expiresAtMillis: Long? = null,
     val offerDetectedAtMillis: Long? = null,
     val offerExpiresAtMillis: Long? = null,
-    val targetIndex: Int? = null
+    val targetIndex: Int? = null,
+    val visiblePrices: List<Double>? = null
 )
 
 data class ExecutionState(

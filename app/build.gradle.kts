@@ -84,6 +84,7 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
+  implementation("com.google.mlkit:text-recognition:16.0.1")
   // Gson
   implementation("com.google.code.gson:gson:2.11.0")
 }

@@ -171,6 +171,11 @@ fun MacroAppScreen() {
                     fontWeight = FontWeight.Black
                 )
 
+                Button(onClick = { CoordinatePointer.toggle(context) }, enabled = isServiceActive) {
+                    Text("Puntero de coordenadas")
+                }
+                Text("Arrastra el centro de la mira para ver X e Y. Toca o desliza fuera de ella para usar otras apps.",
+                    style = MaterialTheme.typography.bodySmall)
                 if (!isServiceActive || !isHealthy) {
                     Button(
                         onClick = {

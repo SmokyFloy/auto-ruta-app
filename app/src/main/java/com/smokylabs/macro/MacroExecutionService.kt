@@ -21,6 +21,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 class MacroExecutionService : AccessibilityService() {
+    private val banner by lazy { OfferBanner(this) }
+    private var pendingPencil: String? = null
+    private val attemptedOffers = linkedSetOf<String>()
+    private var lastPencilOffer: String? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
@@ -32,6 +36,7 @@ class MacroExecutionService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        CoordinatePointer.connect(this)
         MacroBus.isAccessibilityHealthy.value = true
         initializeSpeech()
         serviceScope.launch {
@@ -58,6 +63,10 @@ class MacroExecutionService : AccessibilityService() {
     }
 
     private suspend fun executeSequence(sequence: MacroSequence) {
+        if (pendingPencil != null) {
+            sendExecutionResult(sequence,false,"pencil_busy")
+            return
+        }
         val steps = sequence.steps
         if (steps.isEmpty()) return
         val startedAt = System.currentTimeMillis()
@@ -158,7 +167,46 @@ class MacroExecutionService : AccessibilityService() {
         return null
     }
 
+    private suspend fun executePencil(s: MacroSequence): Boolean {
+        fun stop(reason:String):Boolean {
+            banner.show("Sin envío · $reason",true)
+            return failOfferTap(s,reason)
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30) return stop("requiere Android 11")
+        val prices = s.visiblePrices ?: return stop("faltan precios")
+        val amount = s.offerPrice ?: return stop("sin importe")
+        val id = s.offerId ?: return stop("sin viaje")
+        val issued = s.issuedAtMillis ?: return stop("sin hora")
+        val expiry = minOf(s.expiresAtMillis ?: return stop("sin vigencia"),
+            s.offerExpiresAtMillis ?: return stop("sin vencimiento"),issued + 7500L)
+        if (s.commandId.isNullOrBlank() || s.offerFingerprint.isNullOrBlank() ||
+            id.isBlank() || id == lastPencilOffer || s.screenContext != "NORMAL_OFFER" ||
+            !PencilRules.valid(prices,amount)) return stop("orden inválida")
+        val window = rootInActiveWindow?.windowId ?: return stop("sin tarjeta")
+        var phaseWindow: Int? = window
+        fun live():Boolean {
+            val root = rootInActiveWindow ?: return false
+            return root.packageName?.toString() == DIDI_PACKAGE && (phaseWindow == null || root.windowId == phaseWindow) &&
+                System.currentTimeMillis() in (issued-500L)..(expiry-200L) &&
+                !CoordinatePointer.visible.value && !MacroBus.didiContext.value.centerConfirmed
+        }
+        if (!live()) return stop("cierra la mira o revisa la tarjeta")
+        lastPencilOffer = id
+        pendingPencil = id
+        return try {
+            banner.show("Propuesta Smart · $" + amount.toInt())
+            val error = PencilRunner(this,::live) { x,y ->
+                dispatchSingleTap(MacroStep(StepType.TAP,x.toFloat(),y.toFloat(),52L,0L))
+            }.run(prices,amount.toInt(), { phaseWindow = null }, { phaseWindow = rootInActiveWindow?.windowId ?: -1 })
+            if (error != null) stop(error) else {
+                banner.show("DiDi respondió · $" + amount.toInt())
+                true
+            }
+        } finally { pendingPencil = null }
+    }
+
     private suspend fun executeStep(step: MacroStep, sequence: MacroSequence): Boolean {
+        if (sequence.action == "SR_PENCIL_V1") return executePencil(sequence)
         val completed = when (step.type) {
             StepType.TAP -> if (FixedDidiOfferTargets.forAction(sequence.action) != null) {
                 executeFixedOfferTap(step, sequence)
@@ -347,7 +395,21 @@ class MacroExecutionService : AccessibilityService() {
                 (it - System.currentTimeMillis()).coerceAtLeast(0L)
             }
         ))
-        val completed = dispatchSingleTap(step)
+        if (android.os.Build.VERSION.SDK_INT < 30) return failOfferTap(sequence,"visual_check_unavailable")
+        val key = sequence.offerId ?: return failOfferTap(sequence,"missing_offer_id")
+        if (key.isBlank() || key in attemptedOffers) return failOfferTap(sequence,"duplicate_offer")
+        fun live() = rootInActiveWindow?.packageName?.toString() == DIDI_PACKAGE &&
+            !CoordinatePointer.visible.value && !MacroBus.didiContext.value.centerConfirmed &&
+            System.currentTimeMillis() < minOf(sequence.expiresAtMillis ?: 0L,sequence.offerExpiresAtMillis ?: 0L)
+        val failure = PencilRunner(this,::live) { x,y ->
+            dispatchSingleTap(step.copy(x=x.toFloat(),y=y.toFloat()))
+        }.fixed(sequence,step) {
+            attemptedOffers.add(key)
+            if (attemptedOffers.size > 128) attemptedOffers.remove(attemptedOffers.first())
+        }
+        val completed = failure == null
+        if (completed) banner.show("DiDi respondió · $" + sequence.offerPrice)
+        else banner.show(if (failure == "didi_unconfirmed") "Sin confirmar · revisa DiDi" else "Sin ejecutar · revisa DiDi",true)
         AutoRutaLogger.log(this, "fixed_tap_result", mapOf(
             "commandId" to sequence.commandId,
             "offerId" to sequence.offerId,
@@ -360,7 +422,7 @@ class MacroExecutionService : AccessibilityService() {
         if (completed) {
             logPostTapObservation(sequence, uiFingerprintBeforeTap, "autoruta_fixed_layout")
         } else {
-            dynamicTapFailureReason = "fixed_gesture_cancelled_or_rejected"
+            return failOfferTap(sequence, failure ?: "unconfirmed")
         }
         return completed
     }
@@ -719,7 +781,7 @@ class MacroExecutionService : AccessibilityService() {
             putExtra("completedAt", System.currentTimeMillis())
             putExtra("screenContext", sequence.screenContext)
         }
-        sendBroadcast(intent)
+        sendVerifiedResult(intent)
         Log.i(TAG, "AUTO_RUTA_RESULT_SENT commandId=${sequence.commandId} success=$success reason=$failureReason")
         AutoRutaLogger.log(this, "execution_result", mapOf(
             "commandId" to sequence.commandId,
@@ -768,6 +830,8 @@ class MacroExecutionService : AccessibilityService() {
 
     override fun onDestroy() {
         AutoRutaLogger.log(this, "accessibility_destroyed")
+        banner.hide()
+        CoordinatePointer.disconnect()
         super.onDestroy()
         serviceScope.cancel()
         pendingSpeech = null
