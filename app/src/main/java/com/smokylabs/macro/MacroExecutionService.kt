@@ -28,6 +28,7 @@ class MacroExecutionService : AccessibilityService() {
     private var lastCenterRefreshAt = 0L
     private var lastExecutedCommandId: String? = null
     private var lastContinueAcceptingAttemptAt = 0L
+    private var dynamicTapFailureReason: String? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,16 +42,42 @@ class MacroExecutionService : AccessibilityService() {
         }
         serviceScope.launch { runCenterRefreshLoop() }
         Log.i(TAG, "ACCESSIBILITY_CONNECTED")
+        AutoRutaLogger.log(this, "accessibility_connected", mapOf(
+            "service" to javaClass.name,
+            "enabled" to true
+        ))
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         MacroBus.isAccessibilityHealthy.value = false
+        AutoRutaLogger.log(this, "accessibility_unbound", mapOf(
+            "service" to javaClass.name,
+            "enabled" to false
+        ))
         return super.onUnbind(intent)
     }
 
     private suspend fun executeSequence(sequence: MacroSequence) {
         val steps = sequence.steps
         if (steps.isEmpty()) return
+        val startedAt = System.currentTimeMillis()
+        dynamicTapFailureReason = null
+        AutoRutaLogger.log(this, "execution_started", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "price" to sequence.offerPrice,
+            "screenContext" to sequence.screenContext,
+            "buttonBounds" to sequence.buttonBounds?.toString(),
+            "coordinateSource" to sequence.coordinateSource,
+            "offerAgeMs" to sequence.offerDetectedAtMillis?.let {
+                (startedAt - it).coerceAtLeast(0L)
+            },
+            "offerWindowRemainingMs" to sequence.offerExpiresAtMillis?.let {
+                (it - startedAt).coerceAtLeast(0L)
+            },
+            "foregroundPackage" to rootInActiveWindow?.packageName?.toString()
+        ))
         validateSequence(sequence)?.let { reason ->
             Log.w(TAG, "COMMAND_SKIPPED commandId=${sequence.commandId} reason=$reason")
             AutoRutaLogger.log(this, "command_skipped", mapOf("commandId" to sequence.commandId, "reason" to reason))
@@ -65,7 +92,8 @@ class MacroExecutionService : AccessibilityService() {
                 MacroBus.executionState.value = ExecutionState(sequence.macroName, index + 1, steps.size, step)
                 if (!executeStep(step, sequence)) {
                     success = false
-                    failureReason = "gesture_not_completed_step_${index + 1}"
+                    failureReason = dynamicTapFailureReason
+                        ?: "gesture_not_completed_step_${index + 1}"
                     break
                 }
             }
@@ -79,6 +107,18 @@ class MacroExecutionService : AccessibilityService() {
             lastExecutedCommandId = sequence.commandId
             sequence.confirmationText?.takeIf(String::isNotBlank)?.let(::speakConfirmation)
         }
+        AutoRutaLogger.log(this, "execution_finished", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "success" to success,
+            "failureReason" to failureReason,
+            "elapsedMs" to (System.currentTimeMillis() - startedAt),
+            "offerWindowRemainingMs" to sequence.offerExpiresAtMillis?.let {
+                (it - System.currentTimeMillis()).coerceAtLeast(0L)
+            },
+            "foregroundPackage" to rootInActiveWindow?.packageName?.toString()
+        ))
         sendExecutionResult(sequence, success, failureReason)
         delay(500L)
         MacroBus.executionState.value = null
@@ -120,7 +160,11 @@ class MacroExecutionService : AccessibilityService() {
 
     private suspend fun executeStep(step: MacroStep, sequence: MacroSequence): Boolean {
         val completed = when (step.type) {
-            StepType.TAP -> dispatchSingleTap(step)
+            StepType.TAP -> if (FixedDidiOfferTargets.forAction(sequence.action) != null) {
+                executeFixedOfferTap(step, sequence)
+            } else {
+                dispatchSingleTap(step)
+            }
             StepType.LONG_PRESS -> dispatchLongPress(step)
             StepType.DELAY -> true
             StepType.DYNAMIC_TAP -> executeDynamicTap(sequence)
@@ -131,13 +175,37 @@ class MacroExecutionService : AccessibilityService() {
     }
 
     private suspend fun executeDynamicTap(sequence: MacroSequence): Boolean {
-        val root = rootInActiveWindow ?: return false
-        if (root.packageName?.toString() != DIDI_PACKAGE) return false
+        val root = rootInActiveWindow
+        val foregroundPackage = root?.packageName?.toString()
+        AutoRutaLogger.log(this, "dynamic_tap_started", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "price" to sequence.offerPrice,
+            "foregroundPackage" to foregroundPackage,
+            "buttonBounds" to sequence.buttonBounds?.toString(),
+            "coordinateSource" to sequence.coordinateSource,
+            "targetIndex" to sequence.targetIndex,
+            "offerWindowRemainingMs" to sequence.offerExpiresAtMillis?.let {
+                (it - System.currentTimeMillis()).coerceAtLeast(0L)
+            }
+        ))
+        if (root == null) {
+            return failOfferTap(sequence, "dynamic_root_unavailable")
+        }
+        if (foregroundPackage != DIDI_PACKAGE) {
+            return failOfferTap(
+                sequence,
+                "dynamic_didi_not_foreground",
+                mapOf("foregroundPackage" to foregroundPackage)
+            )
+        }
+        val uiFingerprintBeforeTap = accessibilityUiFingerprint(root)
         val target = findDynamicTarget(root, sequence)
         val bounds = target?.bounds ?: sequence.buttonBounds
         if (bounds == null || !bounds.isValid) {
             Log.w(TAG, "DYNAMIC_TARGET_NOT_FOUND action=${sequence.action} context=${sequence.screenContext}")
-            return false
+            return failOfferTap(sequence, "dynamic_target_not_found")
         }
 
         val resolvedX = (bounds.left + bounds.right) / 2f
@@ -165,15 +233,16 @@ class MacroExecutionService : AccessibilityService() {
                 "DYNAMIC_NATIVE_CLICK_RESULT commandId=${sequence.commandId} action=${sequence.action} " +
                     "bounds=$bounds source=${target.source} completed=$nativeCompleted"
             )
+            AutoRutaLogger.log(this, "dynamic_native_click", mapOf(
+                "commandId" to sequence.commandId,
+                "offerId" to sequence.offerId,
+                "action" to sequence.action,
+                "bounds" to bounds.toString(),
+                "source" to target.source,
+                "completed" to nativeCompleted
+            ))
             if (nativeCompleted) {
-                AutoRutaLogger.log(this, "dynamic_native_click", mapOf(
-                    "commandId" to sequence.commandId,
-                    "offerId" to sequence.offerId,
-                    "action" to sequence.action,
-                    "bounds" to bounds.toString(),
-                    "source" to target.source,
-                    "completed" to true
-                ))
+                logPostTapObservation(sequence, uiFingerprintBeforeTap, target.source)
                 return true
             }
         }
@@ -181,7 +250,11 @@ class MacroExecutionService : AccessibilityService() {
         val metrics = resources.displayMetrics
         if (bounds.right > metrics.widthPixels || bounds.bottom > metrics.heightPixels) {
             Log.w(TAG, "DYNAMIC_TARGET_OUT_OF_SCREEN bounds=$bounds display=${metrics.widthPixels}x${metrics.heightPixels}")
-            return false
+            return failOfferTap(
+                sequence,
+                "dynamic_target_out_of_screen",
+                mapOf("bounds" to bounds.toString(), "display" to "${metrics.widthPixels}x${metrics.heightPixels}")
+            )
         }
         val insetX = (bounds.right - bounds.left).coerceAtLeast(1) / 5
         val insetY = (bounds.bottom - bounds.top).coerceAtLeast(1) / 5
@@ -189,7 +262,13 @@ class MacroExecutionService : AccessibilityService() {
         val maxX = bounds.right - insetX
         val minY = bounds.top + insetY
         val maxY = bounds.bottom - insetY
-        if (minX >= maxX || minY >= maxY) return false
+        if (minX >= maxX || minY >= maxY) {
+            return failOfferTap(
+                sequence,
+                "dynamic_target_too_small",
+                mapOf("bounds" to bounds.toString())
+            )
+        }
 
         val x = (((bounds.left + bounds.right) / 2) + kotlin.random.Random.nextInt(-8, 9))
             .coerceIn(minX, maxX).toFloat()
@@ -220,7 +299,147 @@ class MacroExecutionService : AccessibilityService() {
             "source" to (target?.source ?: sequence.coordinateSource),
             "completed" to completed
         ))
+        if (completed) {
+            logPostTapObservation(
+                sequence,
+                uiFingerprintBeforeTap,
+                target?.source ?: sequence.coordinateSource
+            )
+        } else {
+            dynamicTapFailureReason = "dynamic_gesture_cancelled_or_rejected"
+        }
         return completed
+    }
+
+    private suspend fun executeFixedOfferTap(step: MacroStep, sequence: MacroSequence): Boolean {
+        val root = rootInActiveWindow
+        val foregroundPackage = root?.packageName?.toString()
+        if (root == null) return failOfferTap(sequence, "fixed_root_unavailable")
+        if (foregroundPackage != DIDI_PACKAGE) {
+            return failOfferTap(
+                sequence,
+                "fixed_didi_not_foreground",
+                mapOf("foregroundPackage" to foregroundPackage)
+            )
+        }
+        val metrics = resources.displayMetrics
+        if (metrics.widthPixels != FixedDidiOfferTargets.REFERENCE_WIDTH ||
+            metrics.heightPixels != FixedDidiOfferTargets.REFERENCE_HEIGHT
+        ) {
+            return failOfferTap(
+                sequence,
+                "fixed_layout_size_mismatch",
+                mapOf("display" to "${metrics.widthPixels}x${metrics.heightPixels}")
+            )
+        }
+
+        val uiFingerprintBeforeTap = accessibilityUiFingerprint(root)
+        AutoRutaLogger.log(this, "fixed_tap_started", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "price" to sequence.offerPrice,
+            "x" to step.x,
+            "y" to step.y,
+            "durationMs" to step.durationMs,
+            "display" to "${metrics.widthPixels}x${metrics.heightPixels}",
+            "offerWindowRemainingMs" to sequence.offerExpiresAtMillis?.let {
+                (it - System.currentTimeMillis()).coerceAtLeast(0L)
+            }
+        ))
+        val completed = dispatchSingleTap(step)
+        AutoRutaLogger.log(this, "fixed_tap_result", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "price" to sequence.offerPrice,
+            "x" to step.x,
+            "y" to step.y,
+            "completed" to completed
+        ))
+        if (completed) {
+            logPostTapObservation(sequence, uiFingerprintBeforeTap, "autoruta_fixed_layout")
+        } else {
+            dynamicTapFailureReason = "fixed_gesture_cancelled_or_rejected"
+        }
+        return completed
+    }
+
+    private suspend fun logPostTapObservation(
+        sequence: MacroSequence,
+        uiFingerprintBeforeTap: Int,
+        source: String?
+    ) {
+        delay(450L)
+        val currentRoot = rootInActiveWindow
+        val foregroundPackage = currentRoot?.packageName?.toString()
+        val uiFingerprintAfterTap = currentRoot?.let(::accessibilityUiFingerprint)
+        val inspection = currentRoot
+            ?.takeIf { foregroundPackage == DIDI_PACKAGE }
+            ?.let(::inspectDidiScreen)
+        AutoRutaLogger.log(this, "post_tap_observation", mapOf(
+            "commandId" to sequence.commandId,
+            "offerId" to sequence.offerId,
+            "action" to sequence.action,
+            "source" to source,
+            "foregroundPackage" to foregroundPackage,
+            "rootAvailable" to (currentRoot != null),
+            "uiChanged" to (uiFingerprintAfterTap != null && uiFingerprintAfterTap != uiFingerprintBeforeTap),
+            "directOfferVisible" to inspection?.directOfferVisible,
+            "centerConfirmed" to inspection?.centerConfirmed,
+            "sharedScreenContext" to MacroBus.didiContext.value.screenContext,
+            "offerWindowRemainingMs" to sequence.offerExpiresAtMillis?.let {
+                (it - System.currentTimeMillis()).coerceAtLeast(0L)
+            }
+        ))
+    }
+
+    private fun accessibilityUiFingerprint(root: AccessibilityNodeInfo): Int {
+        val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+        val signature = StringBuilder(root.packageName?.toString().orEmpty())
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 300) {
+            val node = queue.removeFirst()
+            if (node.isVisibleToUser) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                signature.append('|')
+                    .append(node.className?.toString().orEmpty())
+                    .append(':').append(node.text?.toString().orEmpty())
+                    .append(':').append(node.contentDescription?.toString().orEmpty())
+                    .append(':').append(bounds.flattenToString())
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        return signature.toString().hashCode()
+    }
+
+    private fun failOfferTap(
+        sequence: MacroSequence,
+        reason: String,
+        extra: Map<String, Any?> = emptyMap()
+    ): Boolean {
+        dynamicTapFailureReason = reason
+        Log.w(
+            TAG,
+            "OFFER_TAP_FAILED commandId=${sequence.commandId} action=${sequence.action} reason=$reason"
+        )
+        AutoRutaLogger.log(
+            this,
+            "offer_tap_failed",
+            mapOf(
+                "commandId" to sequence.commandId,
+                "offerId" to sequence.offerId,
+                "action" to sequence.action,
+                "price" to sequence.offerPrice,
+                "reason" to reason,
+                "screenContext" to sequence.screenContext,
+                "buttonBounds" to sequence.buttonBounds?.toString(),
+                "coordinateSource" to sequence.coordinateSource
+            ) + extra
+        )
+        return false
     }
 
     private data class DynamicTarget(
@@ -363,7 +582,13 @@ class MacroExecutionService : AccessibilityService() {
             val shared = MacroBus.didiContext.value
             val sharedFresh = now - shared.updatedAtMillis in 0L..15_000L
             val centerConfirmed = local.centerConfirmed || (sharedFresh && shared.centerConfirmed)
-            val directVisible = local.directOfferVisible || (sharedFresh && shared.directOfferVisible)
+            // El Centro es autoridad sobre sus tarjetas: "Express Nuevo" puede
+            // aparecer dentro de la lista y no debe pausar el jalón periódico.
+            // Sólo una oferta directa real fuera del Centro lo bloquea.
+            val directVisible = DynamicCommandPolicy.directOfferBlocksCenterRefresh(
+                centerConfirmed = centerConfirmed,
+                directOfferVisible = local.directOfferVisible || (sharedFresh && shared.directOfferVisible)
+            )
             val evaluationBusy = sharedFresh && shared.evaluationBusy
             if (!DynamicCommandPolicy.canRefreshCenter(
                     enabled = enabled,
@@ -427,10 +652,12 @@ class MacroExecutionService : AccessibilityService() {
            // La pantalla BUSCANDO normal también muestra un acceso llamado
            // "Centro de viajes". Esa frase aislada no confirma que estemos dentro.
            centerConfirmed = hasCenterControls,
-           directOfferVisible = normalized.contains("express nuevo") ||
+           directOfferVisible = !hasCenterControls && (
+               normalized.contains("express nuevo") ||
                normalized.contains("nuevo viaje") ||
                (normalized.contains("solicitud de viaje") && !centerEmpty) ||
                normalized.contains("tomar viaje")
+           )
         )
     }
 
@@ -535,9 +762,12 @@ class MacroExecutionService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        AutoRutaLogger.log(this, "accessibility_interrupted")
+    }
 
     override fun onDestroy() {
+        AutoRutaLogger.log(this, "accessibility_destroyed")
         super.onDestroy()
         serviceScope.cancel()
         pendingSpeech = null
@@ -552,7 +782,8 @@ class MacroExecutionService : AccessibilityService() {
         const val DIDI_PACKAGE = "com.didiglobal.driver"
         const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
         const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
-        const val CONTINUE_ACCEPTING_MIN_INTERVAL_MS = 20_000L
+        // Allow the next SuperRuta retry (8 s cooldown) when the first tap misses.
+        const val CONTINUE_ACCEPTING_MIN_INTERVAL_MS = 7_000L
         const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
         const val ACTION_EXECUTION_RESULT = "com.smokylabs.superruta.AUTO_RUTA_EXECUTION_RESULT"
         val PRICE_REGEX = Regex("""\$\s*\d{1,4}([.,]\d{1,2})?""")

@@ -38,9 +38,11 @@ class MacroCommandReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_EXECUTE) return
 
         val sequenceJson = intent.getStringExtra("sequence")
-        val sequence = if (sequenceJson != null) {
-            parseSequence(sequenceJson)
-        } else {
+        if (sequenceJson != null) {
+            receiveSequence(context, sequenceJson, acknowledgeByBroadcast = true)
+            return
+        }
+        val sequence = run {
             val action = intent.getStringExtra("action")
             val x = intent.getFloatExtra("x", -1f)
             val y = intent.getFloatExtra("y", -1f)
@@ -52,7 +54,25 @@ class MacroCommandReceiver : BroadcastReceiver() {
             } else null
         }
 
-        sequence?.let {
+        deliverSequence(context, sequence, acknowledgeByBroadcast = true)
+    }
+
+    internal fun receiveSequence(
+        context: Context,
+        sequenceJson: String,
+        acknowledgeByBroadcast: Boolean = false
+    ): MacroSequence? = deliverSequence(
+        context = context,
+        sequence = parseSequence(sequenceJson),
+        acknowledgeByBroadcast = acknowledgeByBroadcast
+    )
+
+    private fun deliverSequence(
+        context: Context,
+        sequence: MacroSequence?,
+        acknowledgeByBroadcast: Boolean
+    ): MacroSequence? {
+        return sequence?.also {
             val deliveredLive = MacroBus.sequences.subscriptionCount.value > 0 &&
                 MacroBus.sequences.tryEmit(it)
             if (!deliveredLive) PendingMacroStore.save(context, it)
@@ -63,11 +83,37 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 "action" to it.action,
                 "price" to it.offerPrice,
                 "screenContext" to it.screenContext,
+                "buttonBounds" to it.buttonBounds?.toString(),
+                "coordinateSource" to it.coordinateSource,
+                "targetIndex" to it.targetIndex,
+                "offerDetectedAtMillis" to it.offerDetectedAtMillis,
+                "offerExpiresAtMillis" to it.offerExpiresAtMillis,
+                "offerWindowRemainingMs" to it.offerExpiresAtMillis?.let { deadline ->
+                    (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                },
                 "expiresAtMillis" to it.expiresAtMillis,
-                "deliveredLive" to deliveredLive
+                "deliveredLive" to deliveredLive,
+                "accessibilityHealthy" to MacroBus.isAccessibilityHealthy.value
             ))
-            acknowledgeReceipt(context, it)
-        } ?: Log.w(TAG, "COMMAND_REJECTED invalid payload")
+            it.targetIndex?.takeIf { index -> index in 0..3 }?.let { index ->
+                AutoRutaLogger.log(context, "ptp_fixed_option_received", mapOf(
+                    "commandId" to it.commandId,
+                    "offerId" to it.offerId,
+                    "selectedOption" to "P${index + 1}",
+                    "price" to it.offerPrice,
+                    "overlayHiddenBeforeDispatch" to true,
+                    "coordinateSource" to it.coordinateSource,
+                    "offerWindowRemainingMs" to it.offerExpiresAtMillis?.let { deadline ->
+                        (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                    }
+                ))
+            }
+            if (acknowledgeByBroadcast) acknowledgeReceipt(context, it)
+        } ?: run {
+            Log.w(TAG, "COMMAND_REJECTED invalid payload")
+            AutoRutaLogger.log(context, "command_rejected", mapOf("reason" to "invalid_payload"))
+            null
+        }
     }
 
     private fun acknowledgeReceipt(context: Context, sequence: MacroSequence) {
@@ -77,7 +123,7 @@ class MacroCommandReceiver : BroadcastReceiver() {
             putExtra("offerId", sequence.offerId)
             putExtra("action", sequence.action)
         }
-        runCatching { context.sendBroadcast(intent, COMMAND_PERMISSION) }
+        runCatching { context.sendBroadcast(intent) }
             .onFailure { error ->
                 Log.w(TAG, "COMMAND_RECEIPT_FAILED commandId=${sequence.commandId}", error)
             }
@@ -108,7 +154,10 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 coordinateSource = root.stringOrNull("coordinateSource"),
                 issuedAtMillis = root.longOrNull("issuedAtMillis"),
                 expiresAtMillis = root.longOrNull("expiresAtMillis"),
-                targetIndex = root.intOrNull("targetIndex")
+                offerDetectedAtMillis = root.longOrNull("offerDetectedAtMillis"),
+                offerExpiresAtMillis = root.longOrNull("offerExpiresAtMillis"),
+                targetIndex = root.intOrNull("targetIndex"),
+                confirmationText = root.stringOrNull("confirmationText")
             )
         } else {
             gson.fromJson(json, MacroSequence::class.java)
@@ -130,7 +179,10 @@ class MacroCommandReceiver : BroadcastReceiver() {
         coordinateSource: String?,
         issuedAtMillis: Long?,
         expiresAtMillis: Long?,
-        targetIndex: Int?
+        offerDetectedAtMillis: Long?,
+        offerExpiresAtMillis: Long?,
+        targetIndex: Int?,
+        confirmationText: String? = null
     ): MacroSequence? {
         val canonicalAction = DynamicWireProtocol.canonicalAction(action)
         if (canonicalAction == ACTION_CONTINUE_ACCEPTING) {
@@ -149,6 +201,8 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 coordinateSource = coordinateSource,
                 issuedAtMillis = issuedAtMillis,
                 expiresAtMillis = expiresAtMillis,
+                offerDetectedAtMillis = offerDetectedAtMillis,
+                offerExpiresAtMillis = offerExpiresAtMillis,
                 steps = listOf(
                     // El diálogo de Flutter de DiDi ignora la pulsación larga;
                     // un toque breve en el centro del botón primario sí activa
@@ -182,16 +236,26 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 "PON_TU_PRECIO_P4" -> 3
                 else -> null
             }
-            // No usamos coordenadas ni esperas fijas: el servicio de accesibilidad
-            // vuelve a localizar el botón vivo justo antes del toque.
+            val fixedTarget = FixedDidiOfferTargets.forAction(canonicalAction)
+                ?: return null
+            // La pantalla directa de DiDi conserva estas posiciones. No volvemos
+            // a buscar un nodo accesible ni esperamos: la autorización GEO y el
+            // reloj seguro de 13 s ya fueron comprobados por SuperRuta.
             val fixedSteps = listOf(
-                MacroStep(StepType.DYNAMIC_TAP, delayAfterMs = 0L)
+                MacroStep(
+                    type = StepType.TAP,
+                    x = fixedTarget.x,
+                    y = fixedTarget.y,
+                    durationMs = FIXED_OFFER_TAP_MS,
+                    delayAfterMs = 0L
+                )
             )
             return MacroSequence(
                 macroName = if (canonicalAction == "SR_ACEPTAR") "Aceptar_Oferta" else "Tarifa_${(resolvedIndex ?: 0) + 1}",
                 action = canonicalAction,
                 offerPrice = price,
-                confirmationText = confirmationText(canonicalAction, price),
+                confirmationText = confirmationText?.takeIf { it.isNotBlank() }
+                    ?: confirmationText(canonicalAction, price),
                 commandId = commandId,
                 offerId = offerId,
                 offerFingerprint = offerFingerprint,
@@ -200,6 +264,8 @@ class MacroCommandReceiver : BroadcastReceiver() {
                 coordinateSource = coordinateSource,
                 issuedAtMillis = issuedAtMillis,
                 expiresAtMillis = expiresAtMillis,
+                offerDetectedAtMillis = offerDetectedAtMillis,
+                offerExpiresAtMillis = offerExpiresAtMillis,
                 targetIndex = resolvedIndex,
                 steps = fixedSteps
             )
@@ -211,10 +277,10 @@ class MacroCommandReceiver : BroadcastReceiver() {
     private fun confirmationText(action: String, price: Double?): String {
         val prefix = when (action) {
             "SR_ACEPTAR" -> "Viaje aceptado"
-            "PON_TU_PRECIO_P1" -> "Primera oferta aceptada"
-            "PON_TU_PRECIO_P2" -> "Ofertando segunda oferta"
-            "PON_TU_PRECIO_P3" -> "Ofertando tercera oferta"
-            "PON_TU_PRECIO_P4" -> "Ofertando cuarta oferta"
+            "PON_TU_PRECIO_P1" -> "Primer precio de Pon Tu Precio solicitado"
+            "PON_TU_PRECIO_P2" -> "Segundo precio de Pon Tu Precio solicitado"
+            "PON_TU_PRECIO_P3" -> "Tercer precio de Pon Tu Precio solicitado"
+            "PON_TU_PRECIO_P4" -> "Cuarto precio de Pon Tu Precio solicitado"
             else -> return ""
         }
         if (price == null || !price.isFinite() || price <= 0.0) return prefix
@@ -251,10 +317,10 @@ class MacroCommandReceiver : BroadcastReceiver() {
         const val ACTION_COMMAND_RECEIVED =
             "com.smokylabs.superruta.AUTO_RUTA_COMMAND_RECEIVED"
         const val SUPER_RUTA_PACKAGE = "com.smokylabs.superruta"
-        const val COMMAND_PERMISSION = "com.smokylabs.macro.PERMISSION_SECURE_COMMAND"
         const val ACTION_CONTINUE_ACCEPTING = "SR_REANUDAR_BUSQUEDA"
         const val CONTINUE_ACCEPTING_SCREEN_CONTEXT = "CONTINUE_ACCEPTING_DIALOG"
         const val CONTINUE_ACCEPTING_TAP_MS = 90L
+        const val FIXED_OFFER_TAP_MS = 85L
         val ACCEPT_ACTIONS = setOf(
             "SR_ACEPTAR",
             "PON_TU_PRECIO_P1",
@@ -265,7 +331,12 @@ class MacroCommandReceiver : BroadcastReceiver() {
             "SR_DYNAMIC_P1_V2",
             "SR_DYNAMIC_P2_V2",
             "SR_DYNAMIC_P3_V2",
-            "SR_DYNAMIC_P4_V2"
+            "SR_DYNAMIC_P4_V2",
+            "SR_FIXED_ACEPTAR_V3",
+            "SR_FIXED_P1_V3",
+            "SR_FIXED_P2_V3",
+            "SR_FIXED_P3_V3",
+            "SR_FIXED_P4_V3"
         )
     }
 }

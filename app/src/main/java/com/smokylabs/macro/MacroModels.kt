@@ -52,6 +52,8 @@ data class MacroSequence(
     val coordinateSource: String? = null,
     val issuedAtMillis: Long? = null,
     val expiresAtMillis: Long? = null,
+    val offerDetectedAtMillis: Long? = null,
+    val offerExpiresAtMillis: Long? = null,
     val targetIndex: Int? = null
 )
 

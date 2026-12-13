@@ -2,11 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <permission
-        android:name="com.smokylabs.macro.PERMISSION_SECURE_COMMAND"
-        android:protectionLevel="normal" />
-
-    <uses-permission android:name="com.smokylabs.macro.PERMISSION_SECURE_COMMAND" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
@@ -32,12 +27,16 @@
 
         <receiver
             android:name=".MacroCommandReceiver"
-            android:exported="true"
-            android:permission="com.smokylabs.macro.PERMISSION_SECURE_COMMAND">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.smokylabs.macro.EXECUTE" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name=".AutoRutaCommandProvider"
+            android:authorities="com.smokylabs.macro.command"
+            android:exported="true" />
 
         <receiver
             android:name=".DidiContextReceiver"

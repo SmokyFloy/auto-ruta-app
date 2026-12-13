@@ -1,6 +1,12 @@
 package com.smokylabs.macro
 
 object DynamicCommandPolicy {
+    /** A card labelled Express inside Centro is still a manual Centro card. */
+    fun directOfferBlocksCenterRefresh(
+        centerConfirmed: Boolean,
+        directOfferVisible: Boolean
+    ): Boolean = !centerConfirmed && directOfferVisible
+
     fun hasPlausibleScreenBounds(bounds: ScreenRect, width: Int, height: Int): Boolean {
         if (!bounds.isValid || width <= 0 || height <= 0) return false
         if (bounds.right > width || bounds.bottom > height) return false

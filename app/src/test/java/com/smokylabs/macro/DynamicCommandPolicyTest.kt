@@ -56,6 +56,12 @@ class DynamicCommandPolicyTest {
     }
 
     @Test
+    fun `express card inside confirmed center does not pause refresh`() {
+        assertFalse(DynamicCommandPolicy.directOfferBlocksCenterRefresh(true, true))
+        assertTrue(DynamicCommandPolicy.directOfferBlocksCenterRefresh(false, true))
+    }
+
+    @Test
     fun `continue dialog bounds stay inside the primary action area`() {
         assertTrue(
             DynamicCommandPolicy.hasPlausibleScreenBounds(
